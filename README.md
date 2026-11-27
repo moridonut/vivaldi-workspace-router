@@ -140,6 +140,16 @@ workspaceRouter.toggle()          // 一時停止 / 再開
 workspaceRouter.setDryRun(true)   // Vivaldi を再起動するまで試運転にする
 ```
 
+移動したはずのタブが元のワークスペースに残っているときは、ログに次の行が出ます。
+
+| ログ | 意味 |
+| --- | --- |
+| `move did not stick; retrying` | 移動の 1 秒後に確かめたら、移っていなかった。書き直した |
+| `move confirmed after retry` | 書き直して移った |
+| `move failed; tab is still in workspace` | 2 回書き直しても移らなかった。前後のログを Claude Code に貼る |
+
+`debug: true` のときは、タブのワークスペースが変わるたびに `ext changed` も出ます。
+
 試運転で確かめる項目は [`docs/dry-run.md`](docs/dry-run.md) にまとめてあります。
 
 ## アンインストール

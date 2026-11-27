@@ -10,6 +10,8 @@ const MANUAL_FLAG = 'wsrManual'; // vivExtData に持たせる独自キー（手
 const ACTIVATE_VERIFY_MS = 300; // 重複処理の後、既存タブがアクティブになったか確かめるまでの時間
 const ACTIVATE_WAIT_MS = 1000; // 既存タブがアクティブになるのを待つ上限
 const POLL_MS = 50;
+const MOVE_VERIFY_MS = 1000; // 移動のあと、本当に移動先のワークスペースに入ったか確かめるまでの時間
+const MOVE_RETRIES = 2; // 移動が効いていなかったときに書き直す回数
 const SHORTCUT_DEDUPE_MS = 300; // 同じ押下が DOM と Vivaldi の両方から届いたときに 1 回として扱う時間
 
 const isWebUrl = (u) => /^https?:\/\//i.test(u || '');
@@ -127,7 +129,10 @@ export function createRouter({
   function onUpdated(id, change, tab) {
     if (stopped || !tab || tab.windowId !== ownWindow.id) return;
     let s = getState(id);
-    if (change.ext && s) observeWorkspace(id, change.ext.workspaceId, s);
+    if (change.ext && s) {
+      debug('ext changed', id, 'workspace', JSON.stringify(change.ext.workspaceId));
+      observeWorkspace(id, change.ext.workspaceId, s);
+    }
     if (change.url) {
       // ナビゲーション: 受付時間を始め直す。起動時からあるタブもここから扱う
       if (!s) {
@@ -223,6 +228,31 @@ export function createRouter({
       await waitUntilActive(id);
     }
     if (existing) await closeDuplicate(tab, existing);
+    else await confirmMove(id, s, d.target);
+  }
+
+  // 移動の書き込みが Vivaldi に無視される・戻されることがある（docs/findings.md N）。
+  // 少し待って移動先にいるか確かめ、いなければ書き直す
+  async function confirmMove(id, s, target) {
+    for (let attempt = 1; ; attempt++) {
+      await sleep(MOVE_VERIFY_MS);
+      if (stopped || paused || s.manual) return;
+      const t = await adapter.getTab(id);
+      if (!t) return;
+      const ws = (t.ext || {}).workspaceId;
+      if (ws === target) {
+        if (attempt > 1) log('move confirmed after retry', id);
+        return;
+      }
+      if (attempt > MOVE_RETRIES) {
+        log('move failed; tab is still in workspace', id, JSON.stringify(ws), '(target', `${target})`);
+        return;
+      }
+      log('move did not stick; retrying', id, `workspace ${JSON.stringify(ws)} → ${target}`, `(${attempt}/${MOVE_RETRIES})`);
+      s.expectedWs = target;
+      await adapter.updateExt(id, { workspaceId: target });
+      if (cfg.switchOnMove) await adapter.activate(id);
+    }
   }
 
   // 同じページが workspaceId のワークスペースにあり、このタブを閉じてよければ、その既存タブを返す。

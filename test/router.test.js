@@ -37,6 +37,11 @@ function fakeEnv({ tabs = [], windowType = 'normal' } = {}) {
     },
     async updateExt(id, patch) {
       calls.push(['updateExt', id, patch]);
+      // Vivaldi の再現: 書き込みが黙って無視されることがある
+      if (env.extWritesIgnored > 0) {
+        env.extWritesIgnored--;
+        return;
+      }
       const t = state.get(id);
       t.ext = { ...t.ext, ...patch };
       // 実機と同じく、拡張データの変更は onUpdated で通知される
@@ -94,6 +99,7 @@ function fakeEnv({ tabs = [], windowType = 'normal' } = {}) {
   const env = {
     adapter,
     closedWhileActive: [],
+    extWritesIgnored: 0,
     calls,
     state,
     logs: [],
@@ -189,6 +195,55 @@ test('一致 1 件・別ワークスペース: 移動して移動先に切り替
   await env.advance(800);
   assert.equal(workspaceOf(env, 10), WS_B);
   assert.deepEqual(env.did('activate'), [['activate', 10]]);
+});
+
+test('移動の書き込みが無視されたら、確かめて書き直し、切り替え直す', async () => {
+  const env = fakeEnv();
+  await startRouter(env);
+  env.extWritesIgnored = 1;
+  await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
+  await env.advance(800);
+  assert.equal(workspaceOf(env, 10), WS_A);
+  await env.advance(1000);
+  assert.equal(workspaceOf(env, 10), WS_B);
+  await env.advance(1000);
+  assert.equal(env.did('updateExt').length, 2);
+  assert.deepEqual(env.did('activate'), [['activate', 10], ['activate', 10]]);
+  assert.ok(env.logs.some((l) => l[0] === 'move did not stick; retrying'));
+  assert.ok(env.logs.some((l) => l[0] === 'move confirmed after retry'));
+  assert.ok(!env.logs.some((l) => l[0] === 'manual move detected; tab will no longer be routed'));
+});
+
+test('書き直しても移動できなければ、決まった回数であきらめてログに出す', async () => {
+  const env = fakeEnv();
+  await startRouter(env);
+  env.extWritesIgnored = Infinity;
+  await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
+  await env.advance(800 + 5000);
+  assert.equal(workspaceOf(env, 10), WS_A);
+  assert.equal(env.did('updateExt').length, 3);
+  assert.ok(env.logs.some((l) => l[0] === 'move failed; tab is still in workspace'));
+});
+
+test('移動が効いていれば書き直さない', async () => {
+  const env = fakeEnv();
+  await startRouter(env);
+  await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
+  await env.advance(800 + 5000);
+  assert.equal(env.did('updateExt').length, 1);
+  assert.ok(!env.logs.some((l) => String(l[0]).startsWith('move did not stick')));
+});
+
+test('移動を確かめる前に手で移したら、書き直さない', async () => {
+  const env = fakeEnv();
+  await startRouter(env);
+  env.extWritesIgnored = 1;
+  await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
+  await env.advance(800);
+  await env.manualMove(10, WS_C);
+  await env.advance(5000);
+  assert.equal(workspaceOf(env, 10), WS_C);
+  assert.equal(env.did('updateExt').filter((c) => c[2].workspaceId !== undefined).length, 1);
 });
 
 test('switchOnMove: false なら移動だけで切り替えない', async () => {
