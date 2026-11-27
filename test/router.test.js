@@ -248,6 +248,17 @@ test('書き直すとき、ユーザーがほかのタブへ移っていたら�
   assert.deepEqual(env.did('activate'), [['activate', 10]]);
 });
 
+test('判定し直して 2 回移動しても、確認は 1 本だけ続ける', async () => {
+  const env = fakeEnv();
+  await startRouter(env);
+  env.extWritesIgnored = Infinity;
+  await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
+  await env.advance(800);
+  await env.update(10, { title: 'Globex QBR v2' });
+  await env.advance(800 + 40000);
+  assert.equal(env.logs.filter((l) => l[0] === 'move failed; tab is still in workspace').length, 1);
+});
+
 test('移動が効いていれば書き直さない', async () => {
   const env = fakeEnv();
   await startRouter(env);

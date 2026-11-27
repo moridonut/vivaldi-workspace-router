@@ -235,10 +235,12 @@ export function createRouter({
   // 移動の書き込みが Vivaldi に無視されることがある（docs/findings.md N）。
   // 間隔を広げながら移動先にいるか確かめ、いなければ書き直す
   async function confirmMove(id, s, target) {
+    // タイトルの変化で判定し直すと、移動ごとに確認が始まる。古い確認は止めて 1 本にする
+    const token = (s.confirmToken = {});
     const elapsed = () => `${((now() - s.windowStart) / 1000).toFixed(1)}s after open`;
     for (let i = 0; i < MOVE_RETRY_DELAYS_MS.length; i++) {
       await sleep(MOVE_RETRY_DELAYS_MS[i]);
-      if (stopped || paused || s.manual) return;
+      if (stopped || paused || s.manual || s.confirmToken !== token) return;
       const t = await adapter.getTab(id);
       if (!t) return;
       const ws = (t.ext || {}).workspaceId;
