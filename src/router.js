@@ -10,8 +10,9 @@ const MANUAL_FLAG = 'wsrManual'; // vivExtData に持たせる独自キー（手
 const ACTIVATE_VERIFY_MS = 300; // 重複処理の後、既存タブがアクティブになったか確かめるまでの時間
 const ACTIVATE_WAIT_MS = 1000; // 既存タブがアクティブになるのを待つ上限
 const POLL_MS = 50;
-const MOVE_VERIFY_MS = 1000; // 移動のあと、本当に移動先のワークスペースに入ったか確かめるまでの時間
-const MOVE_RETRIES = 2; // 移動が効いていなかったときに書き直す回数
+// 移動のあと、本当に移動先のワークスペースに入ったかを確かめる間隔。効いていなければその都度書き直す。
+// Vivaldi 8.3 では開いた直後のタブへの書き込みが黙って無視される（docs/findings.md N）
+const MOVE_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 const SHORTCUT_DEDUPE_MS = 300; // 同じ押下が DOM と Vivaldi の両方から届いたときに 1 回として扱う時間
 
 const isWebUrl = (u) => /^https?:\/\//i.test(u || '');
@@ -231,27 +232,29 @@ export function createRouter({
     else await confirmMove(id, s, d.target);
   }
 
-  // 移動の書き込みが Vivaldi に無視される・戻されることがある（docs/findings.md N）。
-  // 少し待って移動先にいるか確かめ、いなければ書き直す
+  // 移動の書き込みが Vivaldi に無視されることがある（docs/findings.md N）。
+  // 間隔を広げながら移動先にいるか確かめ、いなければ書き直す
   async function confirmMove(id, s, target) {
-    for (let attempt = 1; ; attempt++) {
-      await sleep(MOVE_VERIFY_MS);
+    const elapsed = () => `${((now() - s.windowStart) / 1000).toFixed(1)}s after open`;
+    for (let i = 0; i < MOVE_RETRY_DELAYS_MS.length; i++) {
+      await sleep(MOVE_RETRY_DELAYS_MS[i]);
       if (stopped || paused || s.manual) return;
       const t = await adapter.getTab(id);
       if (!t) return;
       const ws = (t.ext || {}).workspaceId;
       if (ws === target) {
-        if (attempt > 1) log('move confirmed after retry', id);
+        if (i > 0) log('move confirmed after retry', id, elapsed());
         return;
       }
-      if (attempt > MOVE_RETRIES) {
-        log('move failed; tab is still in workspace', id, JSON.stringify(ws), '(target', `${target})`);
+      if (i === MOVE_RETRY_DELAYS_MS.length - 1) {
+        log('move failed; tab is still in workspace', id, JSON.stringify(ws), '(target', `${target},`, `${elapsed()})`);
         return;
       }
-      log('move did not stick; retrying', id, `workspace ${JSON.stringify(ws)} → ${target}`, `(${attempt}/${MOVE_RETRIES})`);
+      log('move did not stick; retrying', id, `workspace ${JSON.stringify(ws)} → ${target}`, elapsed());
       s.expectedWs = target;
       await adapter.updateExt(id, { workspaceId: target });
-      if (cfg.switchOnMove) await adapter.activate(id);
+      // ユーザーがまだこのタブを見ているときだけ切り替える。ほかのタブへ移っていたら、後から画面を奪わない
+      if (cfg.switchOnMove && t.active) await adapter.activate(id);
     }
   }
 

@@ -144,9 +144,9 @@ workspaceRouter.setDryRun(true)   // Vivaldi を再起動するまで試運転�
 
 | ログ | 意味 |
 | --- | --- |
-| `move did not stick; retrying` | 移動の 1 秒後に確かめたら、移っていなかった。書き直した |
-| `move confirmed after retry` | 書き直して移った |
-| `move failed; tab is still in workspace` | 2 回書き直しても移らなかった。前後のログを Claude Code に貼る |
+| `move did not stick; retrying` | 確かめたら移っていなかったので、書き直した（開いてから 1・3・7・15 秒後に確かめる） |
+| `move confirmed after retry … Ns after open` | 書き直して移った。開いてから N 秒後に効いた |
+| `move failed; tab is still in workspace` | 30 秒たっても移らなかった。前後のログを Claude Code に貼る |
 
 `debug: true` のときは、タブのワークスペースが変わるたびに `ext changed` も出ます。
 
