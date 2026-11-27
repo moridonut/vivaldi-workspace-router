@@ -70,7 +70,7 @@ matcher と normalize は Vivaldi に依存しない純粋関数にして、Node
 - イベント: `chrome.tabs.onCreated`、`chrome.tabs.onUpdated`（`url` / `title` / `status` の変化）
 - ワークスペース一覧: 設定値 `vivaldi.workspaces.list`（`vivaldi.prefs.get` で取得）。戻り値は `{ value, defaultValue, store }` で、一覧は `.value`（要素は `{ id: number, name, icon }`）。`vivaldi.prefs.onChanged` の通知の中身は確認できなかったため購読せず、判定のたびに読み直す
 - タブの所属: タブの拡張データ（`vivExtData` の JSON 文字列）内の `workspaceId`（number）
-- 移動: `chrome.tabs.update(tabId, { vivExtData })` で `workspaceId` を書き換える
+- 移動: `vivaldi.tabsPrivate.move({ tabIds: [tabId], target: 'last', tweaks: ['do-not-reparent'], workspaceId })`（Vivaldi の UI の「ワークスペースへ移動」と同じ）。Vivaldi 8.2 までは `chrome.tabs.update(tabId, { vivExtData })` で `workspaceId` を書き換えれば移ったが、8.3 では無視される（findings N、O）
 
 ## 振り分けロジック
 

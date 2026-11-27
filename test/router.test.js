@@ -35,13 +35,19 @@ function fakeEnv({ tabs = [], windowType = 'normal' } = {}) {
     async queryTabs(windowId) {
       return [...state.values()].filter((t) => t.windowId === windowId).map((t) => ({ ...t, ext: { ...t.ext } }));
     },
-    async updateExt(id, patch) {
-      calls.push(['updateExt', id, patch]);
-      // Vivaldi の再現: 書き込みが黙って無視されることがある
-      if (env.extWritesIgnored > 0) {
-        env.extWritesIgnored--;
+    async moveToWorkspace(id, workspaceId) {
+      calls.push(['moveToWorkspace', id, workspaceId]);
+      // Vivaldi の再現: 移動が黙って効かないことがある
+      if (env.movesIgnored > 0) {
+        env.movesIgnored--;
         return;
       }
+      const t = state.get(id);
+      t.ext = { ...t.ext, workspaceId };
+      listeners.updated?.(id, { ext: { ...t.ext } }, { ...t });
+    },
+    async updateExt(id, patch) {
+      calls.push(['updateExt', id, patch]);
       const t = state.get(id);
       t.ext = { ...t.ext, ...patch };
       // 実機と同じく、拡張データの変更は onUpdated で通知される
@@ -99,7 +105,7 @@ function fakeEnv({ tabs = [], windowType = 'normal' } = {}) {
   const env = {
     adapter,
     closedWhileActive: [],
-    extWritesIgnored: 0,
+    movesIgnored: 0,
     calls,
     state,
     logs: [],
@@ -200,14 +206,14 @@ test('一致 1 件・別ワークスペース: 移動して移動先に切り替
 test('移動の書き込みが無視されたら、確かめて書き直し、切り替え直す', async () => {
   const env = fakeEnv();
   await startRouter(env);
-  env.extWritesIgnored = 1;
+  env.movesIgnored = 1;
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800);
   assert.equal(workspaceOf(env, 10), WS_A);
   await env.advance(1000);
   assert.equal(workspaceOf(env, 10), WS_B);
   await env.advance(2000);
-  assert.equal(env.did('updateExt').length, 2);
+  assert.equal(env.did('moveToWorkspace').length, 2);
   assert.deepEqual(env.did('activate'), [['activate', 10], ['activate', 10]]);
   assert.ok(env.logs.some((l) => l[0] === 'move did not stick; retrying'));
   assert.ok(env.logs.some((l) => l[0] === 'move confirmed after retry'));
@@ -217,29 +223,29 @@ test('移動の書き込みが無視されたら、確かめて書き直し、�
 test('書き直しても移動できなければ、決まった回数であきらめてログに出す', async () => {
   const env = fakeEnv();
   await startRouter(env);
-  env.extWritesIgnored = Infinity;
+  env.movesIgnored = Infinity;
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800 + 40000);
   assert.equal(workspaceOf(env, 10), WS_A);
-  assert.equal(env.did('updateExt').length, 5);
+  assert.equal(env.did('moveToWorkspace').length, 5);
   assert.ok(env.logs.some((l) => l[0] === 'move failed; tab is still in workspace'));
 });
 
 test('開いてしばらく書き込みが無視されても、効くようになるまで書き直す', async () => {
   const env = fakeEnv();
   await startRouter(env);
-  env.extWritesIgnored = 3;
+  env.movesIgnored = 3;
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800 + 40000);
   assert.equal(workspaceOf(env, 10), WS_B);
-  assert.equal(env.did('updateExt').length, 4);
+  assert.equal(env.did('moveToWorkspace').length, 4);
   assert.ok(env.logs.some((l) => l[0] === 'move confirmed after retry'));
 });
 
 test('書き直すとき、ユーザーがほかのタブへ移っていたら画面を切り替えない', async () => {
   const env = fakeEnv({ tabs: [{ id: 1, url: 'https://example.com/', title: 'other', ext: { workspaceId: WS_A } }] });
   await startRouter(env);
-  env.extWritesIgnored = 1;
+  env.movesIgnored = 1;
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800);
   for (const t of env.state.values()) t.active = t.id === 1;
@@ -251,7 +257,7 @@ test('書き直すとき、ユーザーがほかのタブへ移っていたら�
 test('判定し直して 2 回移動しても、確認は 1 本だけ続ける', async () => {
   const env = fakeEnv();
   await startRouter(env);
-  env.extWritesIgnored = Infinity;
+  env.movesIgnored = Infinity;
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800);
   await env.update(10, { title: 'Globex QBR v2' });
@@ -264,20 +270,20 @@ test('移動が効いていれば書き直さない', async () => {
   await startRouter(env);
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800 + 40000);
-  assert.equal(env.did('updateExt').length, 1);
+  assert.equal(env.did('moveToWorkspace').length, 1);
   assert.ok(!env.logs.some((l) => String(l[0]).startsWith('move did not stick')));
 });
 
 test('移動を確かめる前に手で移したら、書き直さない', async () => {
   const env = fakeEnv();
   await startRouter(env);
-  env.extWritesIgnored = 1;
+  env.movesIgnored = 1;
   await env.create({ id: 10, url: 'https://example.com/globex', title: 'Globex QBR' });
   await env.advance(800);
   await env.manualMove(10, WS_C);
   await env.advance(5000);
   assert.equal(workspaceOf(env, 10), WS_C);
-  assert.equal(env.did('updateExt').filter((c) => c[2].workspaceId !== undefined).length, 1);
+  assert.equal(env.did('moveToWorkspace').length, 1);
 });
 
 test('switchOnMove: false なら移動だけで切り替えない', async () => {
@@ -301,7 +307,7 @@ test('デバウンス: タイトルが遅れて確定しても 1 回だけ判定
   assert.equal(workspaceOf(env, 10), WS_A);
   await env.advance(1);
   assert.equal(workspaceOf(env, 10), WS_B);
-  assert.equal(env.did('updateExt').length, 1);
+  assert.equal(env.did('moveToWorkspace').length, 1);
 });
 
 test('タイトルが後から一致しても、受付時間（30 秒）を過ぎていれば動かさない', async () => {
@@ -387,7 +393,7 @@ test('一時停止中は何もしない。再開すると次のイベントか�
   router.pause();
   await env.create({ id: 10, url: 'https://example.com/', title: 'Globex' });
   await env.advance(800);
-  assert.deepEqual(env.calls.filter((c) => ['updateExt', 'activate', 'close'].includes(c[0])), []);
+  assert.deepEqual(env.calls.filter((c) => ['moveToWorkspace', 'updateExt', 'activate', 'close'].includes(c[0])), []);
   router.resume();
   await env.create({ id: 11, url: 'https://example.com/', title: 'Globex' });
   await env.advance(800);
@@ -455,8 +461,8 @@ test('移動先に重複があるときも、まず新しいタブを移動先�
   await env.create({ id: 10, url: SLIDE, title: 'Globex 提案' });
   await env.advance(2000);
   const order = env.calls
-    .filter((c) => ['updateExt', 'activate', 'close'].includes(c[0]))
-    .map((c) => (c[0] === 'updateExt' ? `move:${c[1]}:${c[2].workspaceId}` : `${c[0]}:${c[1]}`));
+    .filter((c) => ['moveToWorkspace', 'updateExt', 'activate', 'close'].includes(c[0]))
+    .map((c) => (c[0] === 'moveToWorkspace' ? `move:${c[1]}:${c[2]}` : `${c[0]}:${c[1]}`));
   // 別ワークスペースのタブを直接アクティブにすると、Vivaldi のタブ一覧が切り替わらないことがある（実機で確認）
   assert.deepEqual(order, ['move:10:200', 'activate:10', 'activate:5', 'close:10']);
   assert.deepEqual(env.closedWhileActive, []);
@@ -503,7 +509,7 @@ test('すでに正しいワークスペースにあれば、重複処理だけ�
   await startRouter(env);
   await env.create({ id: 10, url: SLIDE, title: 'Globex 提案', ext: { workspaceId: WS_B } });
   await env.advance(800);
-  assert.deepEqual(env.did('updateExt'), []);
+  assert.deepEqual(env.did('moveToWorkspace'), []);
   assert.deepEqual(env.did('close'), [['close', 10]]);
 });
 

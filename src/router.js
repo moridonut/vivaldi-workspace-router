@@ -10,8 +10,8 @@ const MANUAL_FLAG = 'wsrManual'; // vivExtData に持たせる独自キー（手
 const ACTIVATE_VERIFY_MS = 300; // 重複処理の後、既存タブがアクティブになったか確かめるまでの時間
 const ACTIVATE_WAIT_MS = 1000; // 既存タブがアクティブになるのを待つ上限
 const POLL_MS = 50;
-// 移動のあと、本当に移動先のワークスペースに入ったかを確かめる間隔。効いていなければその都度書き直す。
-// Vivaldi 8.3 では開いた直後のタブへの書き込みが黙って無視される（docs/findings.md N）
+// 移動のあと、本当に移動先のワークスペースに入ったかを確かめる間隔。入っていなければその都度移し直す。
+// Vivaldi 8.3 で vivExtData の書き換えが黙って無視されるようになった経緯から、念のため残す（docs/findings.md N）
 const MOVE_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 const SHORTCUT_DEDUPE_MS = 300; // 同じ押下が DOM と Vivaldi の両方から届いたときに 1 回として扱う時間
 
@@ -221,7 +221,7 @@ export function createRouter({
     }
     log('move', id, JSON.stringify(tab.title), '→', target.name, `(${target.keywords.join('|')})`);
     s.expectedWs = d.target;
-    await adapter.updateExt(id, { workspaceId: d.target });
+    await adapter.moveToWorkspace(id, d.target);
     // 重複があるときも、まずこのタブで移動先へ切り替える。別ワークスペースの既存タブを直接アクティブにすると、
     // 中身だけ切り替わってタブ一覧が元のワークスペースのままになることがある（実機で確認）
     if (cfg.switchOnMove || existing) {
@@ -232,8 +232,7 @@ export function createRouter({
     else await confirmMove(id, s, d.target);
   }
 
-  // 移動の書き込みが Vivaldi に無視されることがある（docs/findings.md N）。
-  // 間隔を広げながら移動先にいるか確かめ、いなければ書き直す
+  // 移動が効かないことがある（docs/findings.md N）。間隔を広げながら移動先にいるか確かめ、いなければ移し直す
   async function confirmMove(id, s, target) {
     // タイトルの変化で判定し直すと、移動ごとに確認が始まる。古い確認は止めて 1 本にする
     const token = (s.confirmToken = {});
@@ -254,7 +253,7 @@ export function createRouter({
       }
       log('move did not stick; retrying', id, `workspace ${JSON.stringify(ws)} → ${target}`, elapsed());
       s.expectedWs = target;
-      await adapter.updateExt(id, { workspaceId: target });
+      await adapter.moveToWorkspace(id, target);
       // ユーザーがまだこのタブを見ているときだけ切り替える。ほかのタブへ移っていたら、後から画面を奪わない
       if (cfg.switchOnMove && t.active) await adapter.activate(id);
     }
@@ -473,7 +472,18 @@ export function createVivaldiAdapter() {
     async queryTabs(windowId) {
       return (await call(chrome.tabs.query, { windowId })).map(toTab);
     },
-    // findings #4: vivExtData の書き換えで移動できる。ほかのキーを壊さないよう読み直してから書く
+    // findings O: Vivaldi 8.3 では vivExtData の workspaceId を書き換えても移らない（N）。
+    // UI の「ワークスペースへ移動」と同じ tabsPrivate.move を使う。コールバックで { success: true } が返る
+    async moveToWorkspace(id, workspaceId) {
+      const r = await call((...a) => vivaldi.tabsPrivate.move(...a), {
+        tabIds: [id],
+        target: 'last',
+        tweaks: ['do-not-reparent'],
+        workspaceId,
+      });
+      if (!r || !r.success) throw new Error(`tabsPrivate.move failed: ${JSON.stringify(r)}`);
+    },
+    // 独自キー（wsrManual）の書き込み用。ほかのキーを壊さないよう読み直してから書く
     async updateExt(id, patch) {
       const t = await call(chrome.tabs.get, id);
       const next = { ...parseExt(t.vivExtData), ...patch };
